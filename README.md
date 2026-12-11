@@ -1,6 +1,6 @@
 # Pick My Loot
 
-Current version: 1.2.7
+Current version: 1.2.8
 
 Requires POE2Fixer 364 or newer.
 
