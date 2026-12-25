@@ -1,6 +1,6 @@
-// PickMyLootPlugin.h - the Pick My Loot plugin: after the start key it picks
-// up the ground items you chose (and optionally anything worth more than a
-// value), nearest first, by moving the cursor onto the item label and clicking.
+// PickMyLootPlugin.h - the Pick My Loot plugin: after the start key it picks up the
+// ground items you chose (and optionally anything above a value), nearest first, by
+// moving the cursor onto the item label and clicking.
 #pragma once
 
 #include "../../../POEFixer/plugin_sdk/PluginSDK.h"
@@ -9,6 +9,7 @@
 #include "game/LootCatalog.h"
 #include "game/LootTypes.h"
 #include "game/LootWorker.h"
+#include "game/PickPlanner.h"
 #include "game/PriceBook.h"
 #include "ipc/Coordination.h"
 
@@ -17,9 +18,6 @@
 #include <array>
 #include <memory>
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
-#include <vector>
 
 class PickMyLootPlugin : public PluginSDK::Plugin {
 public:
@@ -37,8 +35,10 @@ private:
         Binding,       // the start key was just bound and is still held
         NotInGame,     // loading, not foreground, or not in game
         MenuOpen,      // the POEFixer menu is shown
+        HostBusy,      // POEFixer drives the game's input itself
         PanelOpen,
         GamePaused,
+        TreeOpen,      // the passive tree
         Dead,
         TownHideout,
         EnemyNear,
@@ -48,7 +48,6 @@ private:
         Aiming,        // cursor on the label, waiting for the hover to settle
         Clicked,
     };
-    // The state's text in the program language (drawing thread).
     static const char* StateText(State s);
     static bool StateIsActive(State s) { return s != State::Off && s != State::Binding; }
 
@@ -56,17 +55,15 @@ private:
 
     void EnsureLoaded();
     void MarkDirty();
-    // Hands the worker a copy of the current settings.
-    void PushSettings();
+    void PushSettings();  // to the worker, as a copy
     // The settings file was locked at load: read it again, adopt it if it reads.
-    void RetrySettingsLoad(const std::filesystem::path& dir);
     // The start key changed: save it, and ignore it until it is released
     // (binding it must not also start picking).
     void OnKeyBound(int vk);
     void FrameTick();
-    void SetState(State s) { m_state = s; }
     // Ends the current pick: releases the busy channel and puts the cursor back
-    // (when that option is on), never sooner than kRestoreDelayMs after a click.
+    // (when that option is on), never sooner than kRestoreDelayMs after a click and
+    // only while the cursor is ours to move (m_mayRestore), else the place is forgotten.
     void StopPicking(State s, unsigned long long now);
     void ForgetCursor();
     void ResetSession();
@@ -74,7 +71,7 @@ private:
     void LearnFromFrame(const PickMyLoot::LootFrame& frame, unsigned long long now);
 
     // Overlay (ui/Overlay.cpp).
-    void DrawGroundRing(ImDrawList* dl, float wx, float wy, float wz, float gridRadius, const float color[4],
+    void DrawGroundRing(ImDrawList* dl, const PluginSDK::Entity& player, float gridRadius, const float color[4],
                         float scale);
 
     // Settings sections (ui/SettingsUi.cpp).
@@ -87,14 +84,13 @@ private:
     void DrawSectionDisplay();
     void DrawSectionDiagnostics();
 
-    static constexpr unsigned long long kSameItemRetryDelayMs = 500;
     static constexpr unsigned long long kRestoreDelayMs = 60;
-    static constexpr int kMaxAttemptsPerItem = 4;
-    // A worker frame older than this (or than three scan intervals) is not acted on.
+    // A worker frame older than this and than three scan intervals is not acted on.
     static constexpr unsigned long long kFrameMaxAgeMs = 500;
 
     PickMyLootConfig::Settings      m_settings;
     PfIo::SaveGuard                 m_saveGuard;
+    PfIo::SaveTimer                 m_save;
     PickMyLoot::LootCatalog         m_catalog;  // render thread only
     PickMyLoot::PriceBook           m_prices;   // settings lists only (the worker has its own)
     PoeFixerIpc::PickBusyChannel    m_pickBusy;
@@ -102,8 +98,6 @@ private:
 
     bool  m_loaded = false;
     bool  m_enabled = false;
-    bool  m_dirty = false;
-    unsigned long long m_dirtyAt = 0;
     unsigned long long m_catalogSavedAt = 0;
 
     bool  m_active = false;
@@ -117,25 +111,23 @@ private:
     unsigned long long m_lastAction = 0;
     unsigned long long m_lastClick = 0;
     unsigned long long m_armTime = 0;
-    uint32_t m_lastClickedId = 0;
-    unsigned long long m_lastClickedAt = 0;
     bool     m_busyMarked = false;
 
     POINT m_saved{};
     bool  m_haveSaved = false;
     bool  m_restorePending = false;
+    // This tick: the game or a POEFixer window is in front and POEFixer itself does
+    // not drive the input, so the cursor may go back to its saved place.
+    bool  m_mayRestore = false;
 
     uint64_t m_areaCounter = 0;
-    std::unordered_map<uint32_t, int> m_attempts;
-    std::unordered_set<uint32_t>      m_skipped;
+    PickMyLoot::PickPlanner m_planner;
 
     // The last worker frame the tick used (overlay and diagnostics read it).
     std::shared_ptr<const PickMyLoot::LootFrame> m_frame;
     uint64_t m_learnedSeq = 0;
-    PickMyLoot::SeenNames m_seenNames;   // English -> the name the game showed (this session)
+    PickMyLoot::SeenNames m_seenNames;   // render thread only
     int   m_wantedVisible = 0;
-    float m_playerWX = 0.f, m_playerWY = 0.f, m_playerWZ = 0.f;
-    bool  m_havePlayer = false;
 
     // Settings UI state.
     std::array<std::string, PickMyLoot::kCategoryCount> m_filter;

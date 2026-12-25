@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.9
+
+- The character no longer runs back and forth between far items and skips them.
+- Picking pauses while the passive tree is open, while another window is in front and while POEFixer itself uses the mouse.
+- Auto My Aim no longer takes the cursor between two picks at the Slow speed.
+- The range rings are visible when they are wider than the screen, and follow your character.
+- The diagnostics say "by value" for an item picked for its price, and nothing is scanned while an item panel is open.
+- A settings file that another program holds for a moment is read again and no longer replaced by the defaults.
+
 ## 1.2.8
 
 - Built with the current plugin SDK headers (desktop 398: Path of Exile 2 1.0). Nothing changes in what the plugin does.

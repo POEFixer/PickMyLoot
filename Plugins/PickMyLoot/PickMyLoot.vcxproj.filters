@@ -71,6 +71,9 @@
     <ClInclude Include="src\common\OverlayDraw.h">
       <Filter>src\common</Filter>
     </ClInclude>
+    <ClInclude Include="src\common\RingTrace.h">
+      <Filter>src\common</Filter>
+    </ClInclude>
     <ClInclude Include="src\common\ImGuiText.h">
       <Filter>src\common</Filter>
     </ClInclude>
@@ -90,6 +93,9 @@
       <Filter>src\game</Filter>
     </ClInclude>
     <ClInclude Include="src\game\LootWorker.h">
+      <Filter>src\game</Filter>
+    </ClInclude>
+    <ClInclude Include="src\game\PickPlanner.h">
       <Filter>src\game</Filter>
     </ClInclude>
     <ClInclude Include="src\game\PriceBook.h">

@@ -1,13 +1,10 @@
-// LootWorker.h - Pick My Loot's scan worker: every game read of the pickup loop
-// runs here, off the render thread. While picking is active it requests and
-// reads the host's inventory listing for the item-panel gate, takes the item
-// snapshot (and the monster snapshot for the enemy gate), resolves names,
-// looks up prices and publishes an immutable LootFrame. The frame tick on the
-// render thread only decides and sends the cursor move and the click.
+// LootWorker.h - Pick My Loot's scan worker: the expensive game reads of the pickup
+// loop run here, off the render thread, and every pass publishes an immutable
+// LootFrame.
 //
-// Inputs from the render thread: a heartbeat every frame tick (picking wanted
-// or not) and a copy of the settings on every change. Without a recent
-// heartbeat the worker idles and reads nothing.
+// Inputs from the render thread: a heartbeat every frame tick (picking wanted or
+// not) and a copy of the settings on every change. Without a recent heartbeat the
+// worker idles and reads nothing.
 #pragma once
 
 #include "../../../../POEFixer/plugin_sdk/PluginSDK.h"
@@ -31,8 +28,8 @@
 
 namespace PickMyLoot {
 
-// The pickup decision of a pass. Ticks and prices go by the English identity name (the lists'
-// names), so they work in every game language; an item not named yet waits for a later pass.
+// The pickup decision of a pass, by the English identity name; an item not named yet waits
+// for a later pass.
 inline void MarkWanted(const PickMyLootConfig::Settings& cfg, PriceBook& prices, const PluginSDK::Context* ctx,
                        std::vector<GroundItem>& items) {
     const double threshold = cfg.EffectiveThreshold();
@@ -55,12 +52,12 @@ struct LootFrame {
     unsigned long long timeMs = 0;  // GetTickCount64() when the snapshot was taken
     uint64_t areaCounter = 0;
     bool inGame = false;            // in game with a valid player
-    bool paused = false;
+    bool paused = false;            // the game's Escape menu
+    bool treeOpen = false;          // the passive tree
     bool dead = false;
     bool townOrHideout = false;
     bool enemyNear = false;         // a hostile monster within the enemy range (enemy gate on)
     bool itemsScanned = false;      // false when a gate above already stops picking
-    float playerWX = 0.f, playerWY = 0.f, playerWZ = 0.f;
     std::vector<GroundItem> items;  // in pickup range, nearest first
 };
 
@@ -98,8 +95,8 @@ public:
         m_settings = std::move(s);
     }
 
-    // Render thread, every frame tick: true while picking is on, the game is in
-    // front and in game, and the POEFixer menu is closed.
+    // Render thread, every frame tick: true while picking is on and nothing stops the
+    // tick (PfGates::DecideTick).
     void Heartbeat(bool active) {
         m_beatMs.store(::GetTickCount64(), std::memory_order_relaxed);
         const bool was = m_active.exchange(active, std::memory_order_acq_rel);
@@ -111,13 +108,10 @@ public:
         return m_frame;
     }
 
-    // Fail-safe item-panel verdict: a listing never read or older than
-    // PanelGate::kStaleMs counts as open.
-    bool PanelOpen(unsigned long long nowMs) const {
-        return PfGates::PanelGate::Verdict(m_panelOpen.load(std::memory_order_acquire),
-                                           m_panelReadAt.load(std::memory_order_acquire), nowMs);
-    }
-    bool PanelLastListing() const { return m_panelOpen.load(std::memory_order_relaxed); }
+    // Fail safe: an unread or stale listing counts as open.
+    bool PanelOpen(unsigned long long nowMs) const { return m_panel.CountsAsOpen(nowMs); }
+    // The same with "not read yet" told apart from "open" (diagnostics).
+    PfGates::PanelReading::State PanelState(unsigned long long nowMs) const { return m_panel.Get(nowMs); }
     int PricesRemembered() const { return m_pricesKnown.load(std::memory_order_relaxed); }
     uint64_t Faults() const { return m_faults.load(std::memory_order_relaxed); }
 
@@ -130,9 +124,7 @@ private:
     void ResetState() {
         m_scanner.ClearCache();
         m_prices.Clear();
-        m_gate.Reset();
-        m_panelOpen.store(false, std::memory_order_relaxed);
-        m_panelReadAt.store(0, std::memory_order_release);
+        ForgetPanel();
         m_lastPass = 0;
         m_lastEnemyCheck = 0;
         m_enemyNear = false;
@@ -140,6 +132,13 @@ private:
         m_wasActive = false;
         std::lock_guard<std::mutex> lk(m_outMutex);
         m_frame.reset();
+    }
+
+    // Drops the panel gate: the next active tick asks for a new listing, and until
+    // it is read a panel counts as open.
+    void ForgetPanel() {
+        m_gate.Reset();
+        m_panel.Forget();
     }
 
     void Loop() {
@@ -150,14 +149,13 @@ private:
             }
             // This is the plugin's own thread: the host's SEH bridge guards only
             // host -> plugin calls, so a structured fault or a C++ exception here
-            // would end the whole program. Every tick is guarded twice and a
-            // faulting tick costs only that pass (and a one-second pause).
+            // would end the whole program. Every tick is guarded against both; a
+            // faulting one costs that pass and a one-second pause.
             if (TickSEH(this) == 0) {
                 m_faults.fetch_add(1, std::memory_order_relaxed);
                 m_scanner.ClearCache();
                 m_prices.Clear();
-                m_gate.Reset();
-                m_panelReadAt.store(0, std::memory_order_release);
+                ForgetPanel();
                 m_backoffUntil = ::GetTickCount64() + 1000;
             }
             const bool active = IsActive(::GetTickCount64());
@@ -187,7 +185,7 @@ private:
 
     bool IsActive(unsigned long long now) const {
         return m_active.load(std::memory_order_acquire) &&
-               now - m_beatMs.load(std::memory_order_relaxed) < kHeartbeatTimeoutMs;
+               PfGates::AgeMs(m_beatMs.load(std::memory_order_relaxed), now) < kHeartbeatTimeoutMs;
     }
 
     void Tick() {
@@ -195,10 +193,9 @@ private:
         if (now < m_backoffUntil || !m_ctx) return;
         if (!IsActive(now)) {
             if (m_wasActive) {
-                // A pending scan request would be read as fresh on return:
-                // forget it (the next active pass starts with a new request).
-                m_gate.Reset();
-                m_panelReadAt.store(0, std::memory_order_release);
+                // A scan request still pending from before the pause would be read as
+                // fresh on return.
+                ForgetPanel();
                 m_wasActive = false;
             }
             return;
@@ -215,11 +212,13 @@ private:
         if (cfg->gatePanelOpen) {
             StepPanelGate(now);
         } else if (m_gate.LastReadAt() != 0 || m_gate.Pending()) {
-            // Gate switched off: drop its state, so switching it on again
-            // starts from "not read yet" (counts as open) with a new request.
-            m_gate.Reset();
-            m_panelReadAt.store(0, std::memory_order_release);
+            // Gate switched off: switched on again it must start from "not read yet".
+            ForgetPanel();
         }
+        // The render tick pauses on an open panel anyway: no scan for it. Only a
+        // listing that was read says so; before the first one the scans run, so
+        // the names and prices are there when the gate opens.
+        if (cfg->gatePanelOpen && m_gate.LastReadAt() != 0 && m_gate.LastOpen()) return;
 
         const unsigned long long interval =
             static_cast<unsigned long long>(std::max(cfg->actionIntervalMs, PickMyLootConfig::kActionIntervalMinMs));
@@ -237,8 +236,7 @@ private:
             case PfGates::PanelGate::Step::ReadListing: {
                 const bool open = PfGates::AnyItemPanelOpen(m_ctx);
                 m_gate.OnRead(now, open);
-                m_panelOpen.store(open, std::memory_order_relaxed);
-                m_panelReadAt.store(now, std::memory_order_release);
+                m_panel.Store(open, now);
                 break;
             }
             case PfGates::PanelGate::Step::Wait:
@@ -249,15 +247,12 @@ private:
     void Pass(const PickMyLootConfig::Settings& cfg, unsigned long long now) {
         auto frame = std::make_shared<LootFrame>();
         frame->timeMs = now;
-        // Player + world items only: the host drops every other entity before
-        // copying its strings, which is most of the cost of a full snapshot.
+        // Player and world items only: the host drops every other entity before copying
+        // its strings, which is most of the cost of a full snapshot.
         const PluginSDK::Snapshot snap = m_ctx->Game.GetSnapshot(PluginSDK::EntityType::Item);
         frame->areaCounter = snap.AreaChangeCounter;
         frame->inGame = snap.State == PluginSDK::GameState::InGame && snap.Player.IsValid;
         if (frame->inGame) {
-            frame->playerWX = snap.Player.WorldX;
-            frame->playerWY = snap.Player.WorldY;
-            frame->playerWZ = snap.Player.WorldZ;
             if (snap.AreaChangeCounter != m_area) {
                 m_area = snap.AreaChangeCounter;
                 m_scanner.ClearCache();  // item entities are re-created in a new area
@@ -265,9 +260,11 @@ private:
                 m_enemyNear = false;
             }
             frame->paused = snap.IsPaused;
+            frame->treeOpen = snap.IsSkillTreeVisible;
             frame->dead = PfGates::PlayerDead(snap);
             frame->townOrHideout = snap.IsTown || snap.IsHideout;
-            const bool stopped = frame->paused || frame->dead || (cfg.gateTownHideout && frame->townOrHideout);
+            const bool stopped = frame->paused || frame->treeOpen || frame->dead ||
+                                 (cfg.gateTownHideout && frame->townOrHideout);
             if (!stopped && cfg.gateEnemyNear) frame->enemyNear = EnemyNear(cfg, snap, now);
             if (!stopped && !frame->enemyNear) ScanItems(cfg, snap, now, *frame);
         }
@@ -279,7 +276,6 @@ private:
         if (m_lastEnemyCheck != 0 && now - m_lastEnemyCheck < kEnemyCheckMs) return m_enemyNear;
         m_lastEnemyCheck = now;
         m_enemyNear = false;
-        // Monsters only (filtered by the host before any string is copied).
         const PluginSDK::Snapshot mons = m_ctx->Game.GetSnapshot(PluginSDK::EntityType::Monster);
         const float px = itemSnap.Player.GridPositionX;
         const float py = itemSnap.Player.GridPositionY;
@@ -327,8 +323,7 @@ private:
     // Outputs.
     mutable std::mutex m_outMutex;
     std::shared_ptr<const LootFrame> m_frame;
-    std::atomic<bool> m_panelOpen{false};
-    std::atomic<unsigned long long> m_panelReadAt{0};
+    PfGates::PanelReading m_panel;
     std::atomic<int> m_pricesKnown{0};
     std::atomic<uint64_t> m_faults{0};
 

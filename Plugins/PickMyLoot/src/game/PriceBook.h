@@ -1,14 +1,13 @@
-// PriceBook.h - prices from the POEFixer price service (ctx->Prices), memoised.
+// PriceBook.h - prices from the POEFixer price service (ctx->Prices), memoised. Not
+// thread-safe: the render thread and the scan worker each have their own.
 //
-// The plugin makes no HTTP requests: POEFixer loads the league's prices once
-// and refreshes them itself (Settings -> Prices). A host lookup that misses
-// scans the whole price list, so every answer (found or not) is kept per name
-// until the host publishes a new price revision, and new lookups are rationed
-// per frame so opening a long list never stalls a frame.
+// A host lookup that misses scans the whole price list, so every answer (found or
+// not) is kept per name until the host publishes a new price revision, and new
+// lookups are rationed per frame, or opening a long list would stall it.
 //
-// Only stackable-loot categories are trusted: the host also files unique items
-// under their base type name, and a rare "Ruby Ring" must not be valued as the
-// most expensive unique Ruby Ring.
+// Only stackable-loot categories are trusted: the host also files unique items under
+// their base type name, and a rare "Ruby Ring" must not be valued as the most
+// expensive unique Ruby Ring.
 #pragma once
 
 #include "../../../../POEFixer/plugin_sdk/PluginSDK.h"
@@ -54,8 +53,7 @@ struct PriceEntry {
 
 class PriceBook {
 public:
-    // Once per frame / tick: drops the memo when the host has new prices and
-    // grants this frame's lookup budget.
+    // Once per frame or worker pass: grants its lookup budget.
     void BeginFrame(const PluginSDK::Context* ctx, int budget, unsigned long long nowMs) {
         m_budget = budget;
         if (!ctx) return;
@@ -74,7 +72,8 @@ public:
         m_revision = ~0ull;
     }
 
-    // nullptr = not looked up yet and this frame's budget is spent.
+    // nullptr: not looked up yet and the budget is spent. The pointer lives until the
+    // next BeginFrame or Clear.
     const PriceEntry* Get(const PluginSDK::Context* ctx, const std::string& name) {
         auto it = m_memo.find(name);
         if (it != m_memo.end()) return &it->second;

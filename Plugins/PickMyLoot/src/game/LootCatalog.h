@@ -1,15 +1,10 @@
-// LootCatalog.h - the base names offered in the "What to pick" lists, by
-// category.
-//
-// Sources, merged: the built-in list below; names from config/cache.json (the
-// list the original plugin downloaded from poe2scout for the league, kept so
-// existing users keep their full lists); and names learned in play: a ground
-// item the catalog does not know joins the category the host price service
-// files it under, so new league items appear without a plugin update.
-// cache.json keeps the original format ({"names": {"<category>": [...]}}) and
-// is written atomically; prices are no longer stored there. A cache.json that
-// does not parse is copied to cache.json.corrupt before it can be replaced; one
-// that exists but cannot be read is never replaced in that session.
+// LootCatalog.h - the base names offered in the "What to pick" lists, by category:
+// the built-in list below, the names in config/cache.json, and names learned in play
+// (Learn), so new league items appear without a plugin update.
+// cache.json keeps the original plugin's format ({"names": {"<category>": [...]}}),
+// whose users have their full lists there. One that does not parse is copied to
+// cache.json.corrupt before it can be replaced; one that exists but cannot be read is
+// never replaced in that session.
 #pragma once
 
 #include "LootTypes.h"
@@ -40,7 +35,7 @@ public:
         return ClassifyFallback(baseName, path);
     }
 
-    // Adds a name seen in play. Returns true when it was new.
+    // Adds a name seen in play. False when it was known or cannot be listed.
     bool Learn(const std::string& baseName, Category c) {
         if (baseName.empty() || baseName.size() > 128 || c == Category::Count) return false;
         if (Knows(baseName)) return false;

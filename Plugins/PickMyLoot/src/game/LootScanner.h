@@ -1,8 +1,7 @@
 // LootScanner.h - ground items in pickup range, nearest first, with their base
-// names. Names are resolved once per item (a world item's inner entity and its
-// base type name) and cached until the area changes; an item whose name cannot
-// be read yet is retried at most once a second instead of every tick. Used by
-// the scan worker only (LootWorker.h).
+// names. A name is read once per item and cached until the area changes; one that
+// cannot be read yet is retried at most once a second. Used by the scan worker only
+// (LootWorker.h).
 #pragma once
 
 #include "../../../../POEFixer/plugin_sdk/PluginSDK.h"
@@ -21,8 +20,8 @@ public:
     void ClearCache() { m_cache.clear(); }
 
     // snap must hold the player and the items (GetSnapshot(EntityType::Item)).
-    // Fills `out` (reused between calls to avoid reallocating). englishBudget: the most host
-    // lookups of English identity names in this pass (each is a price lookup on the host).
+    // englishBudget: the most host lookups of English identity names in this pass (each is a
+    // price lookup on the host).
     void Scan(const PluginSDK::Context* ctx, const PluginSDK::Snapshot& snap, int pickupRange, float dispW, float dispH, unsigned long long nowMs, std::vector<GroundItem>& out,
               int englishBudget = 32) {
         out.clear();
@@ -47,9 +46,6 @@ public:
 
             GroundItem g;
             g.id = e.Id;
-            g.address = e.Address;
-            g.gridX = e.GridPositionX;
-            g.gridY = e.GridPositionY;
             g.worldX = e.WorldX;
             g.worldY = e.WorldY;
             g.worldZ = e.WorldZ;
@@ -58,17 +54,13 @@ public:
             g.path = r->path;
             g.distance = std::sqrt(d2);
             float sx = 0.f, sy = 0.f;
-            if (ctx->Render.WorldToScreen(e.WorldX, e.WorldY, e.WorldZ, sx, sy)) {
-                g.screenX = sx;
-                g.screenY = sy;
-                g.onScreen = sx >= 0.f && sy >= 0.f && sx < dispW && sy < dispH;
-            }
+            g.onScreen = ctx->Render.WorldToScreen(e.WorldX, e.WorldY, e.WorldZ, sx, sy) && sx >= 0.f && sy >= 0.f &&
+                         sx < dispW && sy < dispH;
             out.push_back(std::move(g));
         }
         std::sort(out.begin(), out.end(), [](const GroundItem& a, const GroundItem& b) { return a.distance < b.distance; });
     }
 
-    // An item the host could not name is asked again this long after (once a second at most).
     static constexpr unsigned long long kEnglishRetryMs = 1000;
 
 private:
@@ -76,20 +68,18 @@ private:
         uintptr_t   address = 0;
         unsigned long long retryAt = 0;  // for an unresolved entry
         std::string baseName;
-        // The English identity name, once the host gave it (the shown name on an older host); ""
-        // until then. A failed lookup is never kept: englishRetryAt says when to ask again.
+        // "" until the host gave it; a failed lookup is never kept (EnglishName).
         std::string englishName;
         unsigned long long englishRetryAt = 0;   // 0 = no lookup failed
         std::string path;
     };
 
-    // The English identity name of an item for this pass: the host prices it by identity and
-    // names it in English (desktop 371+), so the lists and ticks (English game names) work in
-    // every game language; an older host keeps the name the game shows, as before. Each host
-    // call is a price lookup, so a pass makes at most `budget` of them; "" = not asked yet (the
-    // item waits for a later pass). An item the host could not name (its item data still
-    // downloading) goes by the name the game shows meanwhile and is asked again after
-    // kEnglishRetryMs: the shown name is never remembered as its English one.
+    // The English identity name of an item for this pass, from the host (desktop 371+; an older
+    // one leaves the name the game shows), so the lists and ticks (English game names) work in
+    // every game language. "" = not asked yet, the budget of this pass is spent: the item waits
+    // for a later one. An item the host could not name (its item data still downloading) goes
+    // by the name the game shows and is asked again after kEnglishRetryMs: the shown name is
+    // never remembered as its English one.
     static std::string EnglishName(const PluginSDK::Context* ctx, uintptr_t entity, CacheEntry& c, int& budget,
                                    unsigned long long nowMs) {
         if (!c.englishName.empty()) return c.englishName;

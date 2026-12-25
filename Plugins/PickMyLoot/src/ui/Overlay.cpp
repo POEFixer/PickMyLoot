@@ -8,7 +8,6 @@
 #include <imgui.h>
 
 #include <algorithm>
-#include <cmath>
 #include <string>
 
 namespace I18n = PluginSDK::I18n;
@@ -23,22 +22,14 @@ void PickMyLootPlugin::DrawUI() {
     const float scale = m_settings.overlayScale;
 
     if (m_settings.showRangeCircle || m_settings.showEnemyCircle) {
-        // The player position from the last tick while picking; otherwise a
-        // cheap player read (no entity enumeration).
-        float wx = m_playerWX, wy = m_playerWY, wz = m_playerWZ;
-        bool ok = m_havePlayer && StateIsActive(m_state);
-        if (!ok) {
-            const PluginSDK::Entity p = ctx()->Entities.GetPlayer();
-            ok = p.IsValid;
-            wx = p.WorldX;
-            wy = p.WorldY;
-            wz = p.WorldZ;
-        }
-        if (ok) {
+        // A cheap player read (no entity enumeration): the ring follows the
+        // character every frame, also between two picks and while picking pauses.
+        const PluginSDK::Entity p = ctx()->Entities.GetPlayer();
+        if (p.IsValid) {
             if (m_settings.showRangeCircle)
-                DrawGroundRing(dl, wx, wy, wz, static_cast<float>(m_settings.pickupRange), m_settings.rangeCircleColor, scale);
+                DrawGroundRing(dl, p, static_cast<float>(m_settings.pickupRange), m_settings.rangeCircleColor, scale);
             if (m_settings.showEnemyCircle)
-                DrawGroundRing(dl, wx, wy, wz, static_cast<float>(m_settings.enemyRange), m_settings.enemyCircleColor, scale);
+                DrawGroundRing(dl, p, static_cast<float>(m_settings.enemyRange), m_settings.enemyCircleColor, scale);
         }
     }
 
@@ -59,20 +50,11 @@ void PickMyLootPlugin::DrawUI() {
     }
 }
 
-void PickMyLootPlugin::DrawGroundRing(ImDrawList* dl, float wx, float wy, float wz, float gridRadius,
+void PickMyLootPlugin::DrawGroundRing(ImDrawList* dl, const PluginSDK::Entity& player, float gridRadius,
                                       const float color[4], float scale) {
-    const float R = gridRadius * PfGates::kGridToWorld;
-    constexpr int N = 64;
-    ImVec2 pts[N];
-    int n = 0;
-    for (int i = 0; i < N; ++i) {
-        const float a = 6.2831853f * static_cast<float>(i) / static_cast<float>(N);
-        float sx = 0.f, sy = 0.f;
-        if (!ctx()->Render.WorldToScreen(wx + R * std::cos(a), wy + R * std::sin(a), wz, sx, sy)) {
-            n = 0;  // part of the ring is behind the camera: draw none of it
-            break;
-        }
-        pts[n++] = ImVec2(sx, sy);
-    }
-    PfOverlay::GroundRing(dl, pts, n, PfOverlay::ToU32(color), std::max(1.0f, 1.5f * scale));
+    const auto project = [this](float x, float y, float z, float& sx, float& sy) {
+        return ctx()->Render.WorldToScreen(x, y, z, sx, sy);
+    };
+    PfOverlay::GroundRing(dl, project, player.WorldX, player.WorldY, player.WorldZ, gridRadius * PfGates::kGridToWorld,
+                          PfOverlay::ToU32(color), std::max(1.0f, 1.5f * scale));
 }

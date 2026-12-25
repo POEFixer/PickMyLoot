@@ -1,10 +1,7 @@
-// SettingsUi.cpp - Pick My Loot settings tab (drawn below the host's plugin
-// header, which owns the Enabled checkbox and the version), built with the
-// POEFixer plugin kit (PluginUi.h): cards per topic, one measured label column
-// per card, wrapped tooltips, dimmed dependents.
-//
-// Every text a user reads is a key of lang/en.json (I18n::Tr / TrF / TrId); the
-// item names in the lists are the game's own and stay as the catalog spells them.
+// SettingsUi.cpp - Pick My Loot settings tab, drawn below the host's plugin header
+// (which owns the Enabled checkbox and the version) with the POEFixer plugin kit
+// (PluginUi.h). Every text is a key of lang/en.json; the item names in the lists are
+// the game's own.
 #include "../PickMyLootPlugin.h"
 
 #include "../../../../POEFixer/imgui/IconsFontAwesome6.h"
@@ -22,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace I18n = PluginSDK::I18n;
 using PluginUi::Check;
@@ -34,15 +32,13 @@ using PickMyLoot::Category;
 namespace {
 ImU32 U32(const ImVec4& c) { return ImGui::ColorConvertFloat4ToU32(c); }
 
-// The kit's warning amber is made for dark themes; on a light window it is
-// too faint for text, so it is darkened there.
+// The kit's warning amber is too faint for text on a light window.
 ImVec4 ReadableWarning(const PluginUi::Palette& pal) {
     const ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
     const float luma = 0.2126f * bg.x + 0.7152f * bg.y + 0.0722f * bg.z;
     return luma > 0.5f ? ImVec4(0.62f, 0.38f, 0.0f, 1.0f) : pal.Warning;
 }
 
-// Wrapped text in one colour (a warning line).
 void ColoredWrapped(const ImVec4& color, const char* text) {
     ImGui::PushStyleColor(ImGuiCol_Text, color);
     ImGui::PushTextWrapPos(0.0f);
@@ -64,7 +60,7 @@ bool ContainsNoCase(const std::string& hay, const std::string& lowerNeedle) {
     return false;
 }
 
-// printf for a TrF argument: Num("%.2f", value). The format is code, never a translation.
+// printf for a TrF argument: Num("%.2f", value).
 std::string Num(_In_z_ _Printf_format_string_ const char* format, ...) {
     char buf[64];
     va_list args;
@@ -74,11 +70,8 @@ std::string Num(_In_z_ _Printf_format_string_ const char* format, ...) {
     return buf;
 }
 
-// A slider's printf format from a text with a {value} ("{value} ms"): common/TextUtil.h.
 using PickMyLoot::SliderFormat;
 
-// The category's name in the program language. The order of the cases is the
-// enum's; the game's item names inside a category stay English (game names).
 const char* CategoryText(Category c) {
     switch (c) {
         case Category::Currency:   return I18n::Tr("category_currency");
@@ -103,6 +96,17 @@ const char* CategoryText(Category c) {
         case Category::Other:      return I18n::Tr("category_other");
         default:                   return "?";
     }
+}
+
+const char* StatusText(PickMyLoot::ItemStatus s) {
+    switch (s) {
+        case PickMyLoot::ItemStatus::Skipped:   return I18n::Tr("diag_status_skipped");
+        case PickMyLoot::ItemStatus::OffScreen: return I18n::Tr("diag_status_off_screen");
+        case PickMyLoot::ItemStatus::Ticked:    return I18n::Tr("diag_status_ticked");
+        case PickMyLoot::ItemStatus::ByValue:   return I18n::Tr("diag_status_value");
+        case PickMyLoot::ItemStatus::Ignored:   break;
+    }
+    return "-";
 }
 
 // The short unit written after a price ("div", "ex", "c").
@@ -174,7 +178,9 @@ void PickMyLootPlugin::DrawSettings() {
     ImGui::Spacing();
     ImGui::PopID();
 
-    if (m_dirty && !ImGui::IsAnyItemActive() && now - m_dirtyAt > 600) SaveSettings();
+    const unsigned long long drawnAt = ::GetTickCount64();   // not `now`: a change made in this frame is later
+    if (m_saveGuard.RetryDue(drawnAt) || (m_saveGuard.MayWrite() && m_save.Due(drawnAt, 600) && !ImGui::IsAnyItemActive()))
+        SaveSettings();
 }
 
 void PickMyLootPlugin::DrawHeader() {
@@ -217,15 +223,13 @@ void PickMyLootPlugin::DrawHeader() {
                                                  ? I18n::Tr("header_settings_corrupt")
                                                  : I18n::Tr("header_settings_unreadable"));
     }
-    if (!m_skipped.empty()) {
+    if (m_planner.SkippedCount() != 0) {
         ImGui::Spacing();
-        const std::string skipped = I18n::TrF("header_skipped", { { "count", std::to_string(m_skipped.size()) },
-                                                                  { "clicks", std::to_string(kMaxAttemptsPerItem) } });
+        const std::string skipped =
+            I18n::TrF("header_skipped", { { "count", std::to_string(m_planner.SkippedCount()) },
+                                          { "clicks", std::to_string(PickMyLoot::PickPlanner::kMaxAttemptsPerItem) } });
         ColoredWrapped(ReadableWarning(pal), skipped.c_str());
-        if (PluginUi::SubtleButton(I18n::TrId("header_retry"))) {
-            m_skipped.clear();
-            m_attempts.clear();
-        }
+        if (PluginUi::SubtleButton(I18n::TrId("header_retry"))) m_planner.Reset();
         Tip(I18n::Tr("header_retry_tip"));
     }
     PluginUi::EndCard();
@@ -235,9 +239,8 @@ void PickMyLootPlugin::DrawSectionWhatToPick() {
     PluginUi::BeginCard("##what");
     const std::string help = I18n::TrF("pick_heading_help", { { "section", I18n::Tr("value_heading") } });
     Heading(ICON_FA_LIST_CHECK, I18n::Tr("pick_heading"), help.c_str());
-    // Categories in two columns on a wide pane (filled top to bottom), so it is
-    // not one long list; an opened category grows only its own column. Each
-    // column keeps room for long item names next to their prices.
+    // Two columns on a wide pane, filled top to bottom: an opened category grows only
+    // its own. 48 em leaves each room for long item names next to their prices.
     int cats[PickMyLoot::kCategoryCount];
     int n = 0;
     for (int i = 0; i < PickMyLoot::kCategoryCount; ++i) {
@@ -263,13 +266,12 @@ void PickMyLootPlugin::DrawCategory(int index) {
     const Category c = static_cast<Category>(index);
     const auto& names = m_catalog.Names(c);
     if (names.empty() && c == Category::Other) return;
-    // The name, then "ticked / all"; the id stays the category's in every language.
+    // "ticked / all" after the name; the id is the same in every language.
     const std::string hdr = std::string(CategoryText(c)) + "   " +
                             std::to_string(m_tickedCount[static_cast<size_t>(index)]) + " / " +
                             std::to_string(names.size()) + "###cat" + std::to_string(index);
     ImGui::PushID(index);
-    // A quiet tree row (not a full-width filled header): stays inside the
-    // card's padding and does not compete with the card headings.
+    // A quiet tree row, not a filled header that would compete with the card headings.
     ImGui::PushStyleColor(ImGuiCol_Header, pal.SurfaceVariant);
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, pal.Hover);
     ImGui::PushStyleColor(ImGuiCol_HeaderActive, pal.Pressed);
@@ -282,8 +284,6 @@ void PickMyLootPlugin::DrawCategory(int index) {
         const float spacing = ImGui::GetStyle().ItemSpacing.x;
         const float buttons = PluginUi::ButtonWidth(selectLabel) + PluginUi::ButtonWidth(clearLabel) + spacing * 2.0f;
         const float em = ImGui::GetFontSize();
-        // The search field and both buttons share a row when they fit, else the
-        // buttons go under a full-width field.
         const bool oneRow = ImGui::GetContentRegionAvail().x >= em * 8.0f + buttons;
         ImGui::SetNextItemWidth(oneRow ? std::min(em * 14.0f, ImGui::GetContentRegionAvail().x - buttons)
                                        : ImGui::GetContentRegionAvail().x);
@@ -556,13 +556,14 @@ void PickMyLootPlugin::DrawSectionDiagnostics() {
         std::string line = I18n::TrF("diag_state", { { "state", StateText(m_state) } }) + kSep +
                            I18n::TrF("diag_in_range", { { "count", std::to_string(items.size()) } }) + kSep +
                            I18n::TrF("diag_wanted", { { "count", std::to_string(m_wantedVisible) } }) + kSep +
-                           I18n::TrF("diag_skipped", { { "count", std::to_string(m_skipped.size()) } });
+                           I18n::TrF("diag_skipped", { { "count", std::to_string(m_planner.SkippedCount()) } });
         Hint(line.c_str());
         const unsigned long long nowMs = ::GetTickCount64();
+        const PfGates::PanelReading::State reading = m_worker.PanelState(nowMs);
         const char* panel = !m_settings.gatePanelOpen ? I18n::Tr("diag_panel_not_checked")
-                            : m_worker.PanelOpen(nowMs) && !m_worker.PanelLastListing()
-                                ? I18n::Tr("diag_panel_not_read")
-                                : m_worker.PanelLastListing() ? I18n::Tr("diag_panel_open") : I18n::Tr("diag_panel_closed");
+                            : reading == PfGates::PanelReading::State::NotRead ? I18n::Tr("diag_panel_not_read")
+                            : reading == PfGates::PanelReading::State::Open    ? I18n::Tr("diag_panel_open")
+                                                                               : I18n::Tr("diag_panel_closed");
         line = I18n::TrF("diag_prices", { { "state", m_priceStatus.loaded ? I18n::Tr("diag_prices_loaded")
                                                                          : I18n::Tr("diag_prices_not_loaded") },
                                           { "count", std::to_string(m_worker.PricesRemembered()) } }) +
@@ -586,7 +587,7 @@ void PickMyLootPlugin::DrawSectionDiagnostics() {
                 const auto& g = items[i];
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
-                // The name as the game shows it; category and tick by the English identity name.
+                // Category and tick go by the English identity name, the text is as the game shows it.
                 const std::string& identity = g.englishName.empty() ? g.baseName : g.englishName;
                 ImGui::TextUnformatted(g.baseName.c_str());
                 ImGui::TableNextColumn();
@@ -594,12 +595,8 @@ void PickMyLootPlugin::DrawSectionDiagnostics() {
                 ImGui::TableNextColumn();
                 ImGui::Text("%.0f", g.distance);
                 ImGui::TableNextColumn();
-                const bool skipped = m_skipped.count(g.id) != 0;
-                const bool wanted = m_settings.NameEnabled(identity);
-                ImGui::TextUnformatted(skipped  ? I18n::Tr("diag_status_skipped")
-                                       : wanted ? I18n::Tr("diag_status_ticked")
-                                       : g.onScreen ? "-"
-                                                    : I18n::Tr("diag_status_off_screen"));
+                ImGui::TextUnformatted(
+                    StatusText(PickMyLoot::StatusOf(g, m_planner.Skipped(g.id), m_settings.NameEnabled(identity))));
             }
             ImGui::EndTable();
         }

@@ -1,17 +1,16 @@
-// Settings.h - Pick My Loot configuration: defaults, ranges, load and save.
-// File: <plugin folder>/config/settings.json, the same file and keys the
-// original plugin used, so existing settings carry over. Malformed values fall
-// back to the default one field at a time; saving is atomic. A file that cannot
-// be read or parsed is never overwritten behind the user's back (Load). Keys of removed
-// options (enabled, refresh_interval_min, gate_escape_menu, debug_mode) are
-// ignored when read.
+// Settings.h - Pick My Loot configuration. File: <plugin
+// folder>/config/settings.json with the original plugin's keys, so its users keep
+// their settings: never rename a key, and never reuse one it had for another purpose
+// (enabled, refresh_interval_min, gate_escape_menu, debug_mode).
 #pragma once
 
 #include "../common/FileUtil.h"
 #include "../game/PriceBook.h"
+#include "../ipc/Coordination.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <unordered_set>
@@ -114,6 +113,20 @@ struct Settings {
         hoverSettleMs = t.hoverSettleMs;
     }
 
+    // How long the busy channel holds Auto My Aim off after a cursor move or a click:
+    // until the next tick that can act, plus 250 ms of slack. The tick acts every
+    // actionIntervalMs, so a wait ends up to one interval late. Never under 750 ms and
+    // never more than the channel accepts.
+    static uint32_t BusyMs(int waitMs) {
+        return static_cast<uint32_t>(std::clamp(waitMs + 250, 750, static_cast<int>(PoeFixerIpc::kMaxBusyMs)));
+    }
+    uint32_t BusyAfterMoveMs() const { return BusyMs(hoverSettleMs + actionIntervalMs); }
+    // A pause of over a second between clicks is the player's wish to have the
+    // cursor back meanwhile.
+    uint32_t BusyAfterClickMs() const {
+        return BusyMs(pauseBetweenClicksMs > 1000 ? 0 : pauseBetweenClicksMs + actionIntervalMs);
+    }
+
     SpeedPreset PresetForCurrentTiming() const {
         const SpeedTiming all[] = {kSlowTiming, kMediumTiming, kFastTiming, kInstantTiming};
         for (int i = 0; i < 4; ++i) {
@@ -130,7 +143,7 @@ struct Settings {
 
     void Clamp() {
         toggleKey = std::clamp(toggleKey, 0, 254);
-        if (toggleKey == 0x01 || toggleKey == 0x02) toggleKey = 0x74;  // own clicks would toggle it
+        if (toggleKey == 0x01 || toggleKey == 0x02) toggleKey = 0x74;  // mouse buttons: the plugin's own left click would toggle it
         actionIntervalMs = std::clamp(actionIntervalMs, kActionIntervalMinMs, kActionIntervalMaxMs);
         pauseBetweenClicksMs = std::clamp(pauseBetweenClicksMs, kPauseBetweenClicksMinMs, kPauseBetweenClicksMaxMs);
         hoverSettleMs = std::clamp(hoverSettleMs, kHoverSettleMinMs, kHoverSettleMaxMs);
@@ -145,9 +158,8 @@ struct Settings {
         overlayOpacity = std::clamp(overlayOpacity, 0.3f, 1.0f);
     }
 
-    // A file that exists but cannot be read or parsed leaves the defaults in
-    // place and is reported (Unreadable / Corrupt, the latter also copied to
-    // settings.json.corrupt) so the caller can hold its writes (PfIo::SaveGuard).
+    // Anything but Loaded leaves the defaults in place. After Unreadable or Corrupt
+    // the caller must hold its writes (PfIo::SaveGuard).
     PfIo::LoadStatus Load(const std::filesystem::path& pluginDir) {
         const std::filesystem::path path = SettingsPath(pluginDir);
         std::string text;
@@ -215,7 +227,8 @@ struct Settings {
         return PfIo::LoadStatus::Loaded;
     }
 
-    bool Save(const std::filesystem::path& pluginDir) const {
+    // `error`: the Windows error code when it returns false.
+    bool Save(const std::filesystem::path& pluginDir, DWORD* error = nullptr) const {
         if (pluginDir.empty()) return false;
         nlohmann::json j;
         j["toggle_key"] = toggleKey;
@@ -246,7 +259,7 @@ struct Settings {
         j["overlay_opacity"] = overlayOpacity;
         j["colors"] = {{"range_circle", PfIo::ColorToJson(rangeCircleColor)},
                        {"enemy_circle", PfIo::ColorToJson(enemyCircleColor)}};
-        return PfIo::WriteTextFileAtomic(SettingsPath(pluginDir), PfIo::DumpJson(j));
+        return PfIo::WriteTextFileAtomic(SettingsPath(pluginDir), PfIo::DumpJson(j), error);
     }
 };
 

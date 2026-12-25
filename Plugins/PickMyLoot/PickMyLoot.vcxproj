@@ -96,6 +96,7 @@
     <ClInclude Include="src\common\GameGates.h" />
     <ClInclude Include="src\common\PanelGate.h" />
     <ClInclude Include="src\common\OverlayDraw.h" />
+    <ClInclude Include="src\common\RingTrace.h" />
     <ClInclude Include="src\common\ImGuiText.h" />
     <ClInclude Include="src\common\TextUtil.h" />
     <ClInclude Include="src\config\Settings.h" />
@@ -103,6 +104,7 @@
     <ClInclude Include="src\game\LootScanner.h" />
     <ClInclude Include="src\game\LootTypes.h" />
     <ClInclude Include="src\game\LootWorker.h" />
+    <ClInclude Include="src\game\PickPlanner.h" />
     <ClInclude Include="src\game\PriceBook.h" />
     <ClInclude Include="src\input\Win32Input.h" />
     <ClInclude Include="src\ipc\Coordination.h" />
