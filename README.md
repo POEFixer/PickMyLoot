@@ -54,8 +54,9 @@ makes no internet requests of its own.
   not stop picking), *In town or a hideout*, *An enemy is near* (with *Enemy
   range*), *You hold the left mouse button*.
 - Picking always stops while the POEFixer menu is open, during loading screens,
-  while the game window is not in front, while the game is paused and while you
-  are dead.
+  while the game window is not in front, while the game's Escape menu or the
+  passive tree is open, while POEFixer itself uses the mouse (trade, stash,
+  crafting) and while you are dead.
 
 **Display**
 - *Show status on screen* - the status chip, with corner, size and opacity.
