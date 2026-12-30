@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0
+
+- Built with the plugin SDK headers of POEFixer 438. Nothing changes in what the plugin does.
+
 ## 1.2.9
 
 - The character no longer runs back and forth between far items and skips them.
